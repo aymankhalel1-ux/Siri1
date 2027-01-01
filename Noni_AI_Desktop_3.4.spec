@@ -1,3 +1,5 @@
+# NOTE (CI): the Windows workflow builds this file by name. It always points at the
+# newest application version; see Noni_AI_Desktop_3.5.spec for the same recipe.
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec — onedir (مجلد) وليس onefile.
 
@@ -72,7 +74,7 @@ HIDDEN_IMPORTS = [
 ]
 
 a = Analysis(
-    ["Noni_AI_Desktop_3.4.py"],
+    ["Noni_AI_Desktop_3.5.py"],
     pathex=[],
     binaries=[],
     datas=[],

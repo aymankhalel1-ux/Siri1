@@ -3,3 +3,7 @@ SpeechRecognition>=3.10
 PyAudio>=0.2.14
 pyttsx3>=2.90
 keyring>=25.0
+
+# اختياري لكن مُوصى به بقوة: صوت عربي طبيعي (ar-EG) عبر Microsoft edge-tts.
+# البرنامج يعمل بدونه ويستخدم أصوات الجهاز تلقائيًا.
+edge-tts>=6.1

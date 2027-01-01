@@ -2,7 +2,7 @@
 ; Build with: ISCC.exe /DMyAppVersion=3.4 installer.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "3.4"
+  #define MyAppVersion "3.5"
 #endif
 
 #define MyAppName "Noni"

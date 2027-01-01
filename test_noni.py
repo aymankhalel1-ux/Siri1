@@ -1,16 +1,19 @@
 # -*- coding: utf-8 -*-
-"""اختبارات تلقائية لوظائف وواجهة Noni AI Desktop 3.4."""
+"""اختبارات تلقائية لوظائف وواجهة Noni AI Desktop 3.5."""
 
 import importlib.util
 import json
 import os
+import sys
+import threading
+import types
 import tempfile
 import unittest
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-MODULE_PATH = Path(__file__).resolve().parent / "Noni_AI_Desktop_3.4.py"
+MODULE_PATH = Path(__file__).resolve().parent / "Noni_AI_Desktop_3.5.py"
 spec = importlib.util.spec_from_file_location("noni", MODULE_PATH)
 noni = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(noni)
@@ -422,6 +425,258 @@ class TestAssistantNameUI(unittest.TestCase):
             finally:
                 noni.COMMANDS_PATH, noni.CONFIG_PATH, noni.HISTORY_PATH = orig_paths
                 noni.apply_assistant_fillers(noni.DEFAULT_ASSISTANT_NAME)
+
+
+class TestTTSEngineAndCache(unittest.TestCase):
+    """محرك النطق الجديد: جهاز (فوري) / edge (أبطأ) / صامت + كاش محلي."""
+
+    def test_three_engines_and_local_default(self):
+        self.assertEqual(noni.TTS_ENGINES, ("device", "edge", "silent"))
+        self.assertEqual(noni.DEFAULT_CONFIG["tts_engine"], "device")
+        self.assertEqual(noni.TTS_ENGINE_LABELS["device"], "جهاز (فوري)")
+        self.assertEqual(noni.TTS_ENGINE_LABELS["edge"], "edge (أجمل وأبطأ)")
+        self.assertEqual(noni.TTS_ENGINE_LABELS["silent"], "صامت")
+
+    def test_legacy_engine_values_map_to_device(self):
+        for legacy in ("auto", "sapi", "SAPI", "", None, "unknown"):
+            self.assertEqual(noni.normalize_tts_engine(legacy), "device")
+        self.assertEqual(noni.normalize_tts_engine("edge"), "edge")
+        self.assertEqual(noni.normalize_tts_engine("Silent"), "silent")
+
+    def test_cache_key_is_stable_and_specific(self):
+        key = noni.tts_cache_key("أهلاً بك", "ar-EG-SalmaNeural", 0)
+        self.assertEqual(key, noni.tts_cache_key("أهلاً بك", "ar-EG-SalmaNeural", 0))
+        self.assertEqual(len(key), 64)
+        int(key, 16)  # ست عشري صالح
+        self.assertNotEqual(key, noni.tts_cache_key("أهلاً بك!", "ar-EG-SalmaNeural", 0))
+        self.assertNotEqual(key, noni.tts_cache_key("أهلاً بك", "ar-EG-ShakirNeural", 0))
+        self.assertNotEqual(key, noni.tts_cache_key("أهلاً بك", "ar-EG-SalmaNeural", 20))
+        self.assertEqual(noni.tts_cache_path(key).name, f"{key}.mp3")
+
+    def test_silent_engine_never_speaks(self):
+        sp = noni.SpeechOutput(engine="silent")
+        self.assertFalse(sp.will_speak())
+        sp.say("أهلاً")
+        self.assertEqual(sp._queue.qsize(), 0)
+        sp.shutdown()
+
+    def test_device_is_default_and_speaks(self):
+        sp = noni.SpeechOutput(engine="auto")
+        self.assertEqual(sp.engine, "device")
+        # في بيئة الاختبار قد لا يكون pyttsx3 مثبتًا: المهم أن «جهاز» ليست صامتة
+        sp.available = True
+        self.assertTrue(sp.will_speak())
+        sp.shutdown()
+
+    def test_prune_and_clear_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for index in range(6):
+                item = base / f"k{index}.mp3"
+                item.write_bytes(b"x")
+                os.utime(item, (1000 + index, 1000 + index))
+            self.assertEqual(noni.tts_cache_stats(base)[0], 6)
+            self.assertEqual(noni.prune_tts_cache(base, max_files=3), 3)
+            self.assertEqual(
+                sorted(p.name for p in base.glob("*.mp3")),
+                ["k3.mp3", "k4.mp3", "k5.mp3"],
+            )
+            self.assertEqual(noni.clear_tts_cache_dir(base), 3)
+            self.assertEqual(list(base.glob("*.mp3")), [])
+
+    def test_cached_phrase_skips_the_network(self):
+        sp = noni.SpeechOutput(engine="edge")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                sp.cache_dir = Path(tmp)
+                sp.edge_available = True
+                key = noni.tts_cache_key(
+                    "مرحبا", sp.voice, noni.speech_rate_to_edge_percent(sp.rate)
+                )
+                (Path(tmp) / f"{key}.mp3").write_bytes(b"ID3")
+                played = []
+                sp._play_audio_file = lambda path: played.append(path) or True
+                sp._synth_edge = lambda text, path: self.fail("must not hit the network")
+                self.assertTrue(sp._speak_edge("مرحبا"))
+                self.assertEqual(len(played), 1)
+                self.assertEqual(sp.cache_hits, 1)
+                self.assertEqual(sp.cache_misses, 0)
+        finally:
+            sp.shutdown()
+
+    def test_new_phrase_is_synthesized_once_then_cached(self):
+        sp = noni.SpeechOutput(engine="edge")
+        statuses = []
+        sp.set_status_callback(statuses.append)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                sp.cache_dir = Path(tmp)
+                sp.edge_available = True
+
+                def fake_synth(text, path):
+                    Path(path).write_bytes(b"ID3data")
+                    return True
+
+                sp._synth_edge = fake_synth
+                sp._play_audio_file = lambda path: True
+                self.assertTrue(sp._speak_edge("جملة جديدة"))
+                files = list(Path(tmp).glob("*.mp3"))
+                self.assertEqual(len(files), 1)
+                self.assertTrue(files[0].read_bytes())
+                self.assertEqual(sp.cache_misses, 1)
+                self.assertTrue(any("الإنترنت" in item for item in statuses))
+
+                sp._synth_edge = lambda text, path: self.fail("must not synthesize twice")
+                self.assertTrue(sp._speak_edge("جملة جديدة"))
+                self.assertEqual(sp.cache_hits, 1)
+        finally:
+            sp.shutdown()
+
+
+class TestErrorLogging(unittest.TestCase):
+    """أي خطأ غير ملتقط ينتهي في noni-errors.log برسالة عربية قصيرة."""
+
+    def setUp(self):
+        self._orig_path = noni.ERROR_LOG_PATH
+        self._orig_hooks = (sys.excepthook, threading.excepthook)
+        self._tmp = tempfile.TemporaryDirectory()
+        noni.ERROR_LOG_PATH = Path(self._tmp.name) / "noni-errors.log"
+
+    def tearDown(self):
+        sys.excepthook, threading.excepthook = self._orig_hooks
+        noni.ERROR_LOG_PATH = self._orig_path
+        self._tmp.cleanup()
+
+    def test_log_exception_writes_timestamp_and_traceback(self):
+        try:
+            1 / 0
+        except ZeroDivisionError:
+            report = noni.log_exception(*sys.exc_info(), "unit")
+        content = noni.ERROR_LOG_PATH.read_text(encoding="utf-8")
+        self.assertIn("Traceback (most recent call last)", content)
+        self.assertIn("ZeroDivisionError", content)
+        self.assertIn("| unit =====", content)
+        self.assertRegex(content, r"===== \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \| Noni 3\.5")
+        self.assertEqual(report.strip(), content.strip())
+
+    def test_hooks_capture_main_and_worker_thread_errors(self):
+        noni.install_error_hooks()
+        self.assertIsNot(sys.excepthook, self._orig_hooks[0])
+        try:
+            1 / 0
+        except ZeroDivisionError:
+            sys.excepthook(*sys.exc_info())
+        content = noni.ERROR_LOG_PATH.read_text(encoding="utf-8")
+        self.assertIn("| main =====", content)
+        self.assertIn("ZeroDivisionError", content)
+
+        class FakeThread:
+            name = "SearchWorker"
+
+        args = types.SimpleNamespace(
+            exc_type=ValueError,
+            exc_value=ValueError("boom"),
+            exc_traceback=None,
+            thread=FakeThread(),
+        )
+        threading.excepthook(args)
+        content = noni.ERROR_LOG_PATH.read_text(encoding="utf-8")
+        self.assertIn("| thread:SearchWorker =====", content)
+        self.assertIn("ValueError: boom", content)
+
+    def test_short_message_reaches_the_ui_notifier(self):
+        seen = []
+        noni.add_error_notifier(seen.append)
+        noni.install_error_hooks()
+        try:
+            raise RuntimeError("bad thing")
+        except RuntimeError:
+            sys.excepthook(*sys.exc_info())
+        self.assertTrue(seen)
+        self.assertIn("ملف الأخطاء", seen[-1])
+        self.assertNotIn("Traceback", seen[-1])
+
+
+class TestStartupTiming(unittest.TestCase):
+    def test_marks_and_log_line(self):
+        before = len(noni.STARTUP_MARKS)
+        value = noni.mark_startup("unit_test_mark")
+        self.assertGreaterEqual(value, 0)
+        self.assertEqual(len(noni.STARTUP_MARKS), before + 1)
+        self.assertIn("unit_test_mark", noni.startup_summary())
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "noni-startup.log"
+            line = noni.write_startup_log(target)
+            content = target.read_text(encoding="utf-8")
+        self.assertIn("total=", line)
+        self.assertIn("unit_test_mark=", content)
+
+    def test_floppy_letters_are_skipped(self):
+        self.assertEqual(noni.WINDOWS_DRIVE_LETTERS, "CDEFGHIJKLMNOPQRSTUVWXYZ")
+        self.assertNotIn("A", noni.WINDOWS_DRIVE_LETTERS)
+        self.assertNotIn("B", noni.WINDOWS_DRIVE_LETTERS)
+        self.assertIn("C", noni.WINDOWS_DRIVE_LETTERS)
+
+
+@unittest.skipUnless(noni.QT_AVAILABLE, "PySide6 not installed")
+class TestVoiceSettingsUI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make_window(self, tmp):
+        orig = (noni.COMMANDS_PATH, noni.CONFIG_PATH, noni.HISTORY_PATH)
+        noni.COMMANDS_PATH = Path(tmp) / "commands.json"
+        noni.CONFIG_PATH = Path(tmp) / "config.json"
+        noni.HISTORY_PATH = Path(tmp) / "history.json"
+        return orig
+
+    def restore(self, orig):
+        noni.COMMANDS_PATH, noni.CONFIG_PATH, noni.HISTORY_PATH = orig
+
+    def test_engine_combo_labels_and_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orig = self.make_window(tmp)
+            try:
+                win = noni.NoniWindow()
+                labels = [
+                    win.tts_engine_combo.itemText(i)
+                    for i in range(win.tts_engine_combo.count())
+                ]
+                self.assertEqual(labels, ["جهاز (فوري)", "edge (أجمل وأبطأ)", "صامت"])
+                self.assertEqual(win.tts_engine_combo.currentData(), "device")
+                self.assertEqual(win.speaker.engine, "device")
+                self.assertEqual(win.speaker.will_speak(), win.speaker.available)
+                self.assertTrue(win.error_button.isHidden())
+
+                win.show_page("settings")
+                self.assertTrue(win._api_key_loaded)
+
+                win.tts_engine_combo.setCurrentIndex(2)
+                win.save_settings()
+                self.assertEqual(win.config["tts_engine"], "silent")
+                self.assertFalse(win.speaker.will_speak())
+                saved = json.loads(Path(noni.CONFIG_PATH).read_text(encoding="utf-8"))
+                self.assertEqual(saved["tts_engine"], "silent")
+
+                win.report_error("حصل خطأ اختباري")
+                self.assertFalse(win.error_button.isHidden())
+                win.close()
+            finally:
+                self.restore(orig)
+
+    def test_window_built_mark_is_recorded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orig = self.make_window(tmp)
+            try:
+                noni.STARTUP_MARKS.clear()
+                win = noni.NoniWindow()
+                stages = [stage for stage, _ in noni.STARTUP_MARKS]
+                self.assertIn("window_built", stages)
+                win.close()
+            finally:
+                self.restore(orig)
 
 
 if __name__ == "__main__":

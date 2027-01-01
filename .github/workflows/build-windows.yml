@@ -6,7 +6,7 @@ on:
       version:
         description: "Version to build and release (for example 3.4)"
         required: true
-        default: "3.4"
+        default: "3.5"
         type: string
 
 permissions:
@@ -38,7 +38,7 @@ jobs:
 
       - name: Build Noni with PyInstaller
         shell: pwsh
-        run: python -m PyInstaller --noconfirm --clean Noni_AI_Desktop_3.4.spec
+        run: python -m PyInstaller --noconfirm --clean Noni_AI_Desktop_3.5.spec
 
       - name: Compile installer with Inno Setup 6
         shell: pwsh

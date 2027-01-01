@@ -13,7 +13,7 @@ py -m pip install edge-tts
 ## 2) البناء
 من نفس مجلد الملفات:
 ```bat
-py -m PyInstaller --noconfirm Noni_AI_Desktop_3.4.spec
+py -m PyInstaller --noconfirm Noni_AI_Desktop_3.5.spec
 ```
 
 ## 3) مكان الناتج
@@ -23,7 +23,7 @@ dist\NoniAI\NoniAI.exe
 شغّل `NoniAI.exe` من داخل مجلد `dist\NoniAI` — مش بتنقل الملف لوحده، لأن بقية ملفات Qt جنبه.
 
 ## 4) ملاحظات
-- الملفات `commands.json` و`config.json` و`history.json` تُنشأ بجوار الملف التنفيذي.
+- الملفات `commands.json` و`config.json` و`history.json` و`noni-errors.log` و`noni-startup.log` ومجلد `tts-cache` تُنشأ بجوار الملف التنفيذي.
 - لو الأنتي فيرس بيعترض: ده طبيعي مع PyInstaller غير الموقّع. استثنِ المجلد أو وقّع الملف.
 - لتقليل الحجم: المحذوفات في الـspec بتشيل QtWebEngine وQt3D وQtCharts وQtQuick/QML وQtMultimedia.
 - لو حابب ملف واحد رغم البطء: استبدل `COLLECT` بـ `onefile=True` في EXE، بس الحجم هيقرب من 200 ميجا.
